@@ -106,52 +106,95 @@ def scrape_tvguide(args):
 
 
 def scrape_sling():
-    # Sling requires authentication; not feasible for public scraping
-    LOG.warning("Sling scraping not possible; requires subscription and auth")
-    return []
+    # Use WebGrab+Plus for Sling TV
+    try:
+        # Create config for Sling
+        config_content = '''<?xml version="1.0"?>
+<configuration>
+  <global>
+    <license></license>
+  </global>
+  <settings>
+    <filename>guide.xml</filename>
+    <mode></mode>
+    <postprocess grab="y" run="n"></postprocess>
+    <user-agent>Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36</user-agent>
+    <logging>on</logging>
+    <retry time-out="30">4</retry>
+    <timespan>0</timespan>
+    <update>c</update>
+  </settings>
+  <siteini>
+    <path>siteini\\siteini.pack</path>
+  </siteini>
+  <channels>
+    <channel update="i" site="tvtv.us" site_id="USA-SLINGTV-DEFAULT  Sling TV" xmltv_id="Sling TV">Sling TV</channel>
+  </channels>
+</configuration>'''
+        config_path = "WebGrab++.sling.config.xml"
+        with open(config_path, "w", encoding="utf-8") as f:
+            f.write(config_content)
+        
+        # Run WebGrab+Plus
+        result = subprocess.run(['C:\\Program Files (x86)\\WebGrab+Plus\\bin\\WebGrab+Plus.exe', config_path], 
+                              capture_output=True, text=True, timeout=300, cwd=".")
+        if result.returncode == 0:
+            # Parse the output guide.xml
+            with open("guide.xml", "r", encoding="utf-8") as f:
+                xml_content = f.read()
+            return parse_xmltv(xml_content)
+        else:
+            LOG.error("WebGrab+Plus for Sling failed: %s", result.stderr)
+            return []
+    except (subprocess.TimeoutExpired, FileNotFoundError, subprocess.SubprocessError) as e:
+        LOG.error("WebGrab+Plus Sling error: %s", e)
+        return []
 
 
 def scrape_ontvtonight():
-    url = "https://www.ontvtonight.com/guide/"
+    # Use WebGrab+Plus for Ontvtonight
     try:
-        html = fetch_url(url)
-    except Exception as e:
-        LOG.error(f"Failed to fetch {url}: {e}")
+        # Create config for Ontvtonight
+        config_content = '''<?xml version="1.0"?>
+<configuration>
+  <global>
+    <license></license>
+  </global>
+  <settings>
+    <filename>guide.xml</filename>
+    <mode></mode>
+    <postprocess grab="y" run="n"></postprocess>
+    <user-agent>Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36</user-agent>
+    <logging>on</logging>
+    <retry time-out="30">4</retry>
+    <timespan>0</timespan>
+    <update>c</update>
+  </settings>
+  <siteini>
+    <path>siteini\\siteini.pack</path>
+  </siteini>
+  <channels>
+    <channel update="i" site="ontvtonight.com" site_id="10001" xmltv_id="DirecTV New York">DirecTV New York</channel>
+  </channels>
+</configuration>'''
+        config_path = "WebGrab++.ontvtonight.config.xml"
+        with open(config_path, "w", encoding="utf-8") as f:
+            f.write(config_content)
+        
+        # Run WebGrab+Plus
+        result = subprocess.run(['C:\\Program Files (x86)\\WebGrab+Plus\\bin\\WebGrab+Plus.exe', config_path], 
+                              capture_output=True, text=True, timeout=300, cwd=".")
+        if result.returncode == 0:
+            # Parse the output guide.xml
+            with open("guide.xml", "r", encoding="utf-8") as f:
+                xml_content = f.read()
+            return parse_xmltv(xml_content)
+        else:
+            LOG.error("WebGrab+Plus for Ontvtonight failed: %s", result.stderr)
+            return []
+    except (subprocess.TimeoutExpired, FileNotFoundError, subprocess.SubprocessError) as e:
+        LOG.error("WebGrab+Plus Ontvtonight error: %s", e)
         return []
-    if not BeautifulSoup:
-        LOG.error("BeautifulSoup not available")
-        return []
-    soup = BeautifulSoup(html, "html.parser")
-    programs = []
-    # Find all divs that might contain listings
-    for div in soup.find_all("div"):
-        text = div.get_text(strip=True)
-        if "|" in text and len(text.split("|")) > 2:  # Likely a listing line
-            parts = [p.strip() for p in text.split("|") if p.strip()]
-            if parts and "No Logo" in parts[0]:
-                channel = parts[0].replace("No Logo ", "")
-                for part in parts[1:]:
-                    # Parse time and title, e.g., "Title 10:00 am"
-                    words = part.split()
-                    time_str = ""
-                    title = ""
-                    for i, word in enumerate(words):
-                        if ":" in word and any(x in word.lower() for x in ["am", "pm"]):
-                            time_str = " ".join(words[i:])
-                            title = " ".join(words[:i])
-                            break
-                    if title and time_str:
-                        programs.append({
-                            "channel_id": channel,
-                            "channel_name": channel,
-                            "start": time_str,
-                            "stop": "",
-                            "title": title,
-                            "description": "",
-                            "category": "",
-                        })
-    LOG.info(f"Parsed {len(programs)} programs from OnTV Tonight")
-    return programs
 
 
 def scrape_all_sources(args):
@@ -255,14 +298,60 @@ def save_to_csv(csv_path, programmes):
             writer.writerow({k: p.get(k, "") for k in keys})
 
 
+def save_to_xml(xml_path, programmes):
+    if not ET:
+        raise RuntimeError("xml.etree.ElementTree not available")
+    root = ET.Element("tv")
+    channels = {}
+    for p in programmes:
+        ch_id = p["channel_id"]
+        if ch_id not in channels:
+            channel = ET.SubElement(root, "channel", id=ch_id)
+            ET.SubElement(channel, "display-name").text = p.get("channel_name", ch_id)
+            channels[ch_id] = channel
+        programme = ET.SubElement(root, "programme", channel=ch_id, start=p.get("start", ""), stop=p.get("stop", ""))
+        ET.SubElement(programme, "title").text = p.get("title", "")
+        if p.get("description"):
+            ET.SubElement(programme, "desc").text = p["description"]
+        if p.get("category"):
+            ET.SubElement(programme, "category").text = p["category"]
+    tree = ET.ElementTree(root)
+    tree.write(xml_path, encoding="utf-8", xml_declaration=True)
+
+
+def save_to_gz(gz_path, programmes):
+    import io
+    if not ET:
+        raise RuntimeError("xml.etree.ElementTree not available")
+    root = ET.Element("tv")
+    channels = {}
+    for p in programmes:
+        ch_id = p["channel_id"]
+        if ch_id not in channels:
+            channel = ET.SubElement(root, "channel", id=ch_id)
+            ET.SubElement(channel, "display-name").text = p.get("channel_name", ch_id)
+            channels[ch_id] = channel
+        programme = ET.SubElement(root, "programme", channel=ch_id, start=p.get("start", ""), stop=p.get("stop", ""))
+        ET.SubElement(programme, "title").text = p.get("title", "")
+        if p.get("description"):
+            ET.SubElement(programme, "desc").text = p["description"]
+        if p.get("category"):
+            ET.SubElement(programme, "category").text = p["category"]
+    tree = ET.ElementTree(root)
+    buffer = io.BytesIO()
+    tree.write(buffer, encoding="utf-8", xml_declaration=True)
+    with gzip.open(gz_path, "wb") as f:
+        f.write(buffer.getvalue())
+
+
 def main():
     parser = argparse.ArgumentParser(description="EPG Scraper: fetch from multiple sources and merge")
     parser.add_argument("--url", help="Optional single XMLTV URL to scrape additionally")
     parser.add_argument("--output-db", default="epg.db", help="SQLite path (default epg.db)")
     parser.add_argument("--output-csv", default="", help="Optional CSV output path")
-    parser.add_argument("--output-json", default="epg_data.json", help="Optional JSON output path")
-    parser.add_argument("--output-xml", default="", help="Optional XML output path")
-    parser.add_argument("--output-gz", default="", help="Optional GZ output path (for XML)")
+    parser.add_argument("--output-json", default="", help="Optional JSON output path")
+    parser.add_argument("--output-xml", default="epg_data.xml", help="Optional XML output path")
+    parser.add_argument("--output-gz", default="epg_data.xml.gz", help="Optional GZ output path (for XML)")
     parser.add_argument("--no-save-db", action="store_true", help="Skip DB insert (for testing)")
     parser.add_argument("--serve", action="store_true", help="Start web server to serve EPG data")
     parser.add_argument("--port", type=int, default=5000, help="Port for web server")
@@ -292,6 +381,14 @@ def main():
             LOG.info("Writing JSON to %s", args.output_json)
             with open(args.output_json, "w", encoding="utf-8") as f:
                 json.dump(programmes, f, indent=2)
+
+        if args.output_xml:
+            LOG.info("Writing XML to %s", args.output_xml)
+            save_to_xml(args.output_xml, programmes)
+
+        if args.output_gz:
+            LOG.info("Writing GZ to %s", args.output_gz)
+            save_to_gz(args.output_gz, programmes)
 
         if not args.no_save_db:
             LOG.info("Saving to SQLite database %s", args.output_db)
